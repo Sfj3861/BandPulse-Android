@@ -4,6 +4,15 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.TextView
+import android.os.Handler
+import android.os.Looper
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -34,6 +43,8 @@ class BandPulseService : Service() {
         @Volatile var status: String = "Desconectado"
         private const val TAG = "BandPulse"
         private const val CHANNEL = "bandpulse-monitor"
+        const val ACTION_SHOW_OVERLAY = "com.sfj3861.bandpulse.SHOW_OVERLAY"
+        const val ACTION_HIDE_OVERLAY = "com.sfj3861.bandpulse.HIDE_OVERLAY"
         private val HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
         private val HR_MEASUREMENT = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
         private val CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -45,6 +56,16 @@ class BandPulseService : Service() {
     private var client: LocalSocket? = null
     private val running = AtomicBoolean(false)
     private val clientLock = Any()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
+    private var overlayView: TextView? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private val overlayRefresh = object : Runnable {
+        override fun run() {
+            overlayView?.text = latestBpm?.let { "$it BPM" } ?: "-- BPM"
+            if (overlayView != null) uiHandler.postDelayed(this, 500)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,6 +75,10 @@ class BandPulseService : Service() {
         if (running.compareAndSet(false, true)) {
             startSocketServer()
             startBleScan()
+        }
+        when (intent?.action) {
+            ACTION_SHOW_OVERLAY -> showOverlay()
+            ACTION_HIDE_OVERLAY -> hideOverlay()
         }
         return START_STICKY
     }
@@ -168,6 +193,65 @@ class BandPulseService : Service() {
         }
     }
 
+    private fun showOverlay() {
+        if (!Settings.canDrawOverlays(this)) {
+            status = "Concede permiso para la ventana flotante"
+            return
+        }
+        if (overlayView != null) return
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val view = TextView(this).apply {
+            text = latestBpm?.let { "$it BPM" } ?: "-- BPM"
+            textSize = 25f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setShadowLayer(5f, 1f, 1f, Color.BLACK)
+            setPadding(12, 8, 12, 8)
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 180
+        }
+        var lastX = 0f
+        var lastY = 0f
+        view.setOnTouchListener { touched, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> { lastX = event.rawX; lastY = event.rawY; true }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x += (event.rawX - lastX).toInt()
+                    params.y += (event.rawY - lastY).toInt()
+                    lastX = event.rawX; lastY = event.rawY
+                    try { windowManager?.updateViewLayout(touched, params) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
+        }
+        try {
+            windowManager?.addView(view, params)
+            overlayView = view
+            overlayParams = params
+            uiHandler.post(overlayRefresh)
+        } catch (e: Exception) {
+            status = "No se pudo crear la ventana flotante"
+            Log.e(TAG, "Overlay creation failed", e)
+        }
+    }
+
+    private fun hideOverlay() {
+        uiHandler.removeCallbacks(overlayRefresh)
+        try { overlayView?.let { windowManager?.removeView(it) } } catch (_: Exception) {}
+        overlayView = null
+        overlayParams = null
+    }
+
     private fun startSocketServer() {
         Thread {
             try {
@@ -201,6 +285,7 @@ class BandPulseService : Service() {
 
     override fun onDestroy() {
         running.set(false)
+        hideOverlay()
         try { scanner?.stopScan(scanCallback) } catch (_: Exception) {}
         try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
         try { server?.close() } catch (_: Exception) {}
