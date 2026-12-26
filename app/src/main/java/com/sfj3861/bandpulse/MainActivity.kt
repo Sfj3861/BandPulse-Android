@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -36,6 +38,17 @@ class MainActivity : Activity() {
                 else requestPermissions(requiredPermissions(), 41)
             }
         }
+        val overlay = Button(this).apply {
+            text = "Activar ventana flotante"
+            setOnClickListener {
+                if (Settings.canDrawOverlays(this@MainActivity)) {
+                    val serviceIntent = Intent(this@MainActivity, BandPulseService::class.java).apply { action = BandPulseService.ACTION_SHOW_OVERLAY }
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent)
+                } else {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                }
+            }
+        }
         val stop = Button(this).apply {
             text = "Detener"
             setOnClickListener { stopService(Intent(this@MainActivity, BandPulseService::class.java)) }
@@ -48,6 +61,7 @@ class MainActivity : Activity() {
             addView(bpmView)
             addView(statusView)
             addView(start)
+            addView(overlay)
             addView(stop)
             addView(TextView(this@MainActivity).apply {
                 text = "Activa Share HR en la pulsera. Esta versión necesita que anuncie el servicio BLE estándar 0x180D."
